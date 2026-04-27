@@ -1,10 +1,29 @@
+import { spawn } from "child_process";
 import { CatchAllCommand } from "./CatchAllCommand";
-import { escapArgs, extractQuotedTexts } from "./escapeShell";
 import { FuseAutoComplete } from "./fuseAutoComplete";
-import { PackageContext, readCurrentPackage } from "./readCurrentPackage";
-import InputPrompt from "enquirer/lib/prompts/input";
+import { readCurrentPackage } from "./readCurrentPackage";
 
 const pluginCommandName = "x";
+
+const fetchDocs = (
+  documentationScript: string,
+  scriptName: string,
+  cwd: string
+): Promise<string> =>
+  new Promise((resolve) => {
+    // `yarn run …` so the user's script wins over any built-in command of the same name.
+    const proc = spawn("yarn", ["run", documentationScript, scriptName], {
+      cwd,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: { ...process.env, FORCE_COLOR: "1" },
+    });
+    let out = "";
+    proc.stdout.on("data", (chunk) => {
+      out += chunk.toString();
+    });
+    proc.on("close", () => resolve(out.trimEnd()));
+    proc.on("error", () => resolve(""));
+  });
 
 export class FuzySearchCommand extends CatchAllCommand {
   async execute() {
@@ -46,12 +65,19 @@ export class FuzySearchCommand extends CatchAllCommand {
       console.log(`"yarn ${input}" not found in ${packageContext.name}\n\n`);
     }
 
+    const { documentation } = packageContext.pluginConfig;
+    const cwd = this.context.cwd as unknown as string;
+    const getDocs = documentation
+      ? (scriptName: string) => fetchDocs(documentation, scriptName, cwd)
+      : undefined;
+
     const prompt = new FuseAutoComplete({
       name: "scriptToRun",
-      message: "🔍 search for a command",
+      message: "🔍 search for a command (Enter to run)",
       limit: 10,
       choices: packageContext.scriptNames,
       input,
+      getDocs,
     });
 
     const cmd = await prompt.run().catch(() => null);
@@ -59,41 +85,7 @@ export class FuzySearchCommand extends CatchAllCommand {
       return { cmd: "", args: [] };
     }
 
-    if (cmd) {
-      await this.renderDocs(packageContext, cmd);
-    }
-
-    const initialArgs = escapArgs(cliArgs);
-    const argPrompt = new InputPrompt({
-      name: "🔥 Press [Enter] to run",
-      initial: initialArgs,
-    });
-    argPrompt.cursor = initialArgs.length;
-
-    const args = await argPrompt.run().catch(() => null);
-    if (args === null) {
-      this.scriptName = input;
-      return { cmd: "", args: [] };
-    }
-
-    return {
-      cmd,
-      args: extractQuotedTexts(args),
-    };
-  }
-
-  private async renderDocs(packageContext: PackageContext, scriptName: string) {
-    const { documentation } = packageContext.pluginConfig;
-    // Allow to ouput script documentation by defining a script
-    // in the projects package.json yarn-plugin-script-search documentation
-    if (documentation) {
-      this.scriptName = documentation;
-      this.args = [scriptName];
-      try {
-        await this.execute();
-      } catch (e) {
-        // ignore
-      }
-    }
+    // Pass through the remaining CLI args directly — no second confirmation prompt.
+    return { cmd, args: cliArgs };
   }
 }
