@@ -1,10 +1,24 @@
 import type { RunCommand } from "@yarnpkg/plugin-essentials";
-import { BaseCommand } from "@yarnpkg/cli";
+import { BaseCommand, getPluginConfiguration } from "@yarnpkg/cli";
 // Hack around crazy compiler optimizations which break the import 🤷‍♂️
 import * as essentialsPlugin from "@yarnpkg/plugin-essentials";
 
-// Right now there is no other way to ignore other 3rd party plugins
-const ignoreList = ["leaf", "upgrade-interactive"];
+// Commands the catch-all must not shadow: third-party plugins, plus core
+// commands that live outside plugin-essentials.
+const ignoreList = [
+  "leaf",
+  "upgrade-interactive",
+  "constraints",
+  "version",
+  "npm",
+  "pack",
+  "stage",
+  "exec",
+  "patch",
+  "patch-commit",
+  "workspace",
+  "workspaces",
+];
 
 /**
  * The Fallback Command is `yarn run`.
@@ -40,15 +54,37 @@ const getRunCommandClass = (): (new () => RunCommand) | undefined => {
   } as unknown as new () => RunCommand;
 };
 
-const getCommonCommands = () => {
-  // Yarns build process tries to resolve ESM default exports which breaks the import.
-  // We work around this with a string literal:
-  const essentialPluginCommands = essentialsPlugin["def" + "ault"].commands;
-  const essentialScriptNames = essentialPluginCommands
-    .map((cmd) => (cmd?.paths || []).map((l) => l && l[0]))
+const collectCommandNames = (commands: any): string[] =>
+  (Array.isArray(commands) ? commands : [])
+    .map((cmd) => (cmd?.paths || []).map((l: any) => l && l[0]))
     .flat()
     .filter(Boolean);
-  return [...ignoreList, ...essentialScriptNames];
+
+const getCommonCommands = () => {
+  const names = new Set<string>(ignoreList);
+
+  // Yarns build process tries to resolve ESM default exports which breaks the import.
+  // We work around this with a string literal:
+  try {
+    for (const name of collectCommandNames(
+      essentialsPlugin["def" + "ault"].commands
+    )) {
+      names.add(name);
+    }
+  } catch {}
+
+  // Plus the commands of every other default plugin.
+  try {
+    for (const mod of getPluginConfiguration().modules.values()) {
+      const commands =
+        (mod as any)?.["def" + "ault"]?.commands ?? (mod as any)?.commands;
+      for (const name of collectCommandNames(commands)) {
+        names.add(name);
+      }
+    }
+  } catch {}
+
+  return [...names];
 };
 
 const getCurrentPath = () => {
